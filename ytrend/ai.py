@@ -10,7 +10,7 @@ import json
 import os
 from typing import Any
 
-MODEL = "claude-opus-5"
+MODEL = "claude-opus-5-5"
 # Re-run on a fallback model if a safety classifier declines the request.
 _FALLBACK = dict(betas=["server-side-fallback-2026-07-01"], fallbacks="default")
 
@@ -64,6 +64,57 @@ def stream_text(system: str, messages: list[dict], effort: str = "high", max_tok
     if message.stop_reason == "max_tokens":
         text += "\n\n> Note: output was truncated (max_tokens reached)."
     return text
+
+
+WEB_SEARCH_TOOL = {"type": "web_search_20260318", "name": "web_search", "max_uses": 15}
+
+
+def stream_research(system: str, prompt: str, web_search: bool = True, effort: str = "high",
+                    max_tokens: int = 64000, max_continuations: int = 6) -> str:
+    """Long answer that may research the web first. Returns markdown with a Sources list.
+
+    If web search is unavailable for the account, retries once without it and says so.
+    """
+    import anthropic
+
+    messages: list[dict] = [{"role": "user", "content": prompt}]
+    tools = [WEB_SEARCH_TOOL] if web_search else []
+    parts: list[str] = []
+    sources: dict[str, str] = {}
+    note = ""
+    for _ in range(max_continuations):
+        try:
+            with _client().beta.messages.stream(
+                model=MODEL, max_tokens=max_tokens, system=system, thinking={"type": "adaptive"},
+                output_config={"effort": effort}, messages=messages, **({"tools": tools} if tools else {}),
+                **_FALLBACK,
+            ) as stream:
+                message = stream.get_final_message()
+        except anthropic.BadRequestError as e:
+            if not tools or "web_search" not in str(e).lower() and "tool" not in str(e).lower():
+                raise
+            tools, note = [], "\n\n> Note: web search is not enabled for this API account, so this was written " \
+                              "without live research. Turn it on in the Claude Console (Settings → Privacy/Features)."
+            continue
+        _check(message)
+        for b in message.content:
+            if b.type == "text":
+                parts.append(b.text)
+            elif b.type == "web_search_tool_result" and isinstance(b.content, list):
+                for r in b.content:
+                    url = getattr(r, "url", None)
+                    if url:
+                        sources.setdefault(url, getattr(r, "title", None) or url)
+        if message.stop_reason != "pause_turn":
+            break
+        # Server tool loop hit its step limit — continue the same turn.
+        messages = messages + [{"role": "assistant", "content": message.content}]
+    text = "".join(parts).strip()
+    if message.stop_reason == "max_tokens":
+        text += "\n\n> Note: output was truncated (max_tokens reached)."
+    if sources:
+        text += "\n\n---\n**Sources searched**\n" + "\n".join(f"- [{t}]({u})" for u, t in list(sources.items())[:40])
+    return text + note
 
 
 def _batches(items: list, size: int):

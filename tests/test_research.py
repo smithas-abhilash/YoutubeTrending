@@ -1,0 +1,144 @@
+"""Offline tests for niche/keyword research, ideas and scripts (fake YouTube + fake Claude)."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+from test_pipeline import VIDEOS, client, tmp_db  # noqa: F401  (tmp_db is an autouse fixture)
+
+from ytrend import ai, ideas, research
+from ytrend.prompts import IDEA_PLACEHOLDER, KEYWORDS_PLACEHOLDER
+
+
+class SuggestResp:
+    def __init__(self, body, status=200):
+        self.status_code, self.content = status, json.dumps(body).encode()
+
+
+class SuggestSession:
+    def __init__(self):
+        self.queries = []
+
+    def get(self, url, params, timeout):
+        q = params["q"]
+        self.queries.append(q)
+        if q == "car maintenance":
+            return SuggestResp([q, ["car maintenance tips", "car maintenance checklist", "car maintenance cost"]])
+        if q.endswith(" c"):
+            return SuggestResp([q, ["car maintenance checklist", "car maintenance cost india"]])
+        return SuggestResp([q, []])
+
+
+def test_rpm_and_goal():
+    assert research.rpm_estimate("car maintenance", "US / UK / Canada / Australia")["rpm_group"] == "Cars / automobiles"
+    india = research.rpm_estimate("parenting tips", "India")
+    us = research.rpm_estimate("parenting tips", "US / UK / Canada / Australia")
+    assert india["rpm_high"] < us["rpm_high"]
+    assert research.rpm_estimate("horror story", fmt="short")["rpm_high"] < 0.2
+    assert research.rpm_estimate("zzz")["rpm_group"] == "Other / unknown"
+    plan = research.goal_plan(84_000, 10, videos_per_week=3)
+    assert plan["views_per_month"] == 8_400_000 and plan["yearly_income"] == 1_008_000
+    kw = research.channel_keywords(["car care", "car care", "engine"] + [f"keyword number {i}" for i in range(60)])
+    assert kw.startswith('"car care" engine') and len(kw) <= 500
+
+
+def test_suggestions_and_expand():
+    s = SuggestSession()
+    out = research.expand_keywords("car maintenance", deep=True, session=s)
+    assert len(s.queries) == 1 + len(research.EXPAND_SUFFIXES) + len(research.EXPAND_PREFIXES)
+    top = {o["keyword"]: o for o in out}
+    # suggested for two different partial queries -> ranked first
+    assert out[0]["keyword"] == "car maintenance checklist" and top["car maintenance checklist"]["suggested_for"] == 2
+    assert out[0]["suggest_score"] == 10.0
+    # cached: a second call makes no requests
+    s2 = SuggestSession()
+    assert research.suggestions("car maintenance", session=s2) and s2.queries == []
+    # failures are swallowed
+    bad = SimpleNamespace(get=lambda *a, **k: SuggestResp({}, 500))
+    assert research.suggestions("x", session=bad) == []
+
+
+def test_keyword_metrics_and_niches():
+    yt = client()
+    m = research.keyword_metrics(yt, "horror story", "IN", "hi", small_subs=50_000, min_views=300_000)
+    assert m["results"] == 6 and m["small_channel_wins"] == 2  # v1 (900k) and v2 (400k) on the 40k channel
+    assert 0 < m["demand"] <= 10 and 0 <= m["competition"] <= 10
+    assert m["big_channel_share"] == round(2 / 6, 2)
+    assert m["top_videos"][0]["views"] == 900_000
+
+    rep = research.compare_niches(yt, ["horror story", "car repair"], "IN", None, small_subs=50_000,
+                                  min_views=100_000, audience="India")
+    assert len(rep) == 2 and rep[0]["opportunity"] >= rep[1]["opportunity"]
+    horror = next(r for r in rep if r["niche"] == "horror story")
+    assert horror["small_winner_channels"] == 1 and horror["winners"][0]["video_id"] == "v1"
+    assert horror["rpm_group"] == "Stories / horror / mystery"
+
+
+def test_consistency_and_min_views():
+    from ytrend import trending
+    c = research.consistency(client(), "UCaaaaaaaaaaaaaaaaaaaaaa", hit_views=900_000, exclude="v1")
+    assert c["videos"] == 3 and c["median_views"] == 120_000  # v2 400k, v5 120k, v6 80k
+    assert c["verdict"].startswith("🟡")
+    res = trending.find_breakouts(client(), "IN", None, max_subscribers=500_000, min_views=300_000)
+    assert {r["video_id"] for r in res} == {"v1", "v2"}
+
+
+def test_idea_and_script_prompts():
+    p = ideas.ideas_prompt(["car maintenance checklist"], [{
+        "keyword": "car maintenance checklist", "demand": 6.1, "competition": 3.0, "small_channel_wins": 2,
+        "top_videos": [{"title": "Do this every month", "views": 1_200_000, "channel": "Garage", "subscribers": 8000}]}],
+        language="Hindi")
+    assert KEYWORDS_PLACEHOLDER not in p and "- car maintenance checklist" in p
+    assert "1,200,000 views" in p and "Hindi" in p
+    s = ideas.script_prompt("Why your car battery dies in winter", length="short60", language="Hinglish")
+    assert IDEA_PLACEHOLDER not in s and "Why your car battery dies in winter" in s
+    assert "LENGTH OVERRIDE" in s and "NUMBER 3" in s and "Hinglish" in s
+    assert "LENGTH OVERRIDE" not in ideas.script_prompt("x")
+    notes = ideas.reference_notes_from_analysis({"deep_dive": [
+        {"title": "T", "duration": "8:30", "transcript": "[0:00] Imagine this.\n[0:20] Then...\n[0:40] more"}]})
+    assert "Imagine this." in notes and "more" not in notes
+
+
+def _block(**kw):
+    return SimpleNamespace(**kw)
+
+
+class FakeStream:
+    def __init__(self, message):
+        self.message = message
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def get_final_message(self):
+        return self.message
+
+
+def test_stream_research_continues_and_lists_sources(monkeypatch):
+    calls = []
+    msgs = [
+        _block(stop_reason="pause_turn", content=[
+            _block(type="text", text="Researching… "),
+            _block(type="web_search_tool_result", content=[_block(url="https://a.example", title="A")])]),
+        _block(stop_reason="end_turn", content=[_block(type="text", text="## 30 ideas")]),
+    ]
+
+    def stream(**kw):
+        calls.append(kw)
+        return FakeStream(msgs[len(calls) - 1])
+
+    fake = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(stream=stream)))
+    monkeypatch.setattr(ai, "_client", lambda: fake)
+    out = ai.stream_research("sys", "prompt")
+    assert out.startswith("Researching… ## 30 ideas") and "[A](https://a.example)" in out
+    assert len(calls) == 2 and calls[0]["tools"][0]["type"] == "web_search_20260318"
+    assert calls[0]["thinking"] == {"type": "adaptive"} and calls[0]["fallbacks"] == "default"
+    assert calls[1]["messages"][-1]["role"] == "assistant"  # continued the paused turn
+
+    calls.clear()
+    msgs[:] = [_block(stop_reason="end_turn", content=[_block(type="text", text="no web")])]
+    assert ai.stream_research("sys", "p", web_search=False) == "no web" and "tools" not in calls[0]

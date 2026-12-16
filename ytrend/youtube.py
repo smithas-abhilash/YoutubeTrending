@@ -197,3 +197,21 @@ class YouTubeClient:
             )
         ]
         return self.videos(ids)
+
+    def search_with_total(
+        self,
+        query: str,
+        region: str | None = None,
+        language: str | None = None,
+        order: str = "relevance",
+        limit: int = 25,
+        published_after: str | None = None,
+        duration: str | None = None,
+    ) -> tuple[list[dict], int]:
+        """One search page (100 units) plus YouTube's rough total-results estimate."""
+        data = self._get("search", part="id", type="video", q=query, regionCode=region,
+                         relevanceLanguage=language, order=order, maxResults=min(limit, 50),
+                         publishedAfter=published_after, videoDuration=duration)
+        ids = [it["id"]["videoId"] for it in data.get("items", []) if it.get("id", {}).get("videoId")]
+        total = int(data.get("pageInfo", {}).get("totalResults", len(ids)))
+        return self.videos(ids), total

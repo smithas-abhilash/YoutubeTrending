@@ -181,6 +181,7 @@ def find_breakouts(
     query: str | None = None,
     pages: int = 1,
     max_subscribers: int = 500_000,
+    min_views: int = 0,
 ) -> list[dict]:
     """Recent videos that got far more views than their channel's size would predict.
 
@@ -201,7 +202,7 @@ def find_breakouts(
     out = []
     for r in rows:
         s = subs.get(r["channel_id"])
-        if s is None or s > max_subscribers:
+        if s is None or s > max_subscribers or r["views"] < min_views:
             continue
         r["subscribers"] = s
         # views per subscriber; floor subs at 1k so brand-new channels don't dominate on noise

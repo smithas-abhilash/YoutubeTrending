@@ -25,7 +25,20 @@ from ytrend.ai_finder import (
 )
 from ytrend.channel import analyze_channel, combine_analyses
 from ytrend.frames import analyze_video_file
+from ytrend.ideas import generate_ideas, reference_notes_from_analysis, write_script
 from ytrend.master_prompt import collect_images, generate_template, refine, start_conversation
+from ytrend.research import (
+    AUDIENCE_FACTOR,
+    SETUP_CHECKLIST,
+    YPP_RULES,
+    channel_keywords,
+    compare_niches,
+    consistency,
+    expand_keywords,
+    goal_plan,
+    keyword_metrics,
+    rpm_estimate,
+)
 from ytrend.trending import (
     classify_styles,
     collect_trending,
@@ -107,9 +120,9 @@ def claude_error(e: Exception) -> None:
 
 
 st.title("📈 YouTube Trending Analyzer")
-tab_tr, tab_ai, tab_br, tab_an, tab_mp, tab_hi = st.tabs(
+tab_tr, tab_ai, tab_br, tab_an, tab_mp, tab_hi, tab_rs = st.tabs(
     ["① Trending by language", "② 🤖 AI video finder", "③ Breakout finder", "④ Analyse channels",
-     "⑤ Master prompt", "⑥ History"]
+     "⑤ Master prompt", "⑥ History", "⑦ 🔬 Niche → ideas → script"]
 )
 
 # ============================================================================= ① trending
@@ -429,6 +442,9 @@ with tab_br:
     b_max_subs = c5.select_slider("Max channel subscribers", [10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000],
                                   value=250_000, format_func=lambda n: f"{n:,}")
     b_pages = c6.number_input("Search pages (100 quota units each)", 1, 5, 1)
+    b_min_views = st.select_slider("Min views", [0, 10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000],
+                                   value=0, format_func=lambda n: f"{n:,}",
+                                   help="e.g. 500,000 + max 10,000 subs = small channels blowing up.")
     b_label = st.checkbox("Label styles with Claude", value=ai.available(), disabled=not ai.available(),
                           key="b_label")
 
@@ -439,7 +455,8 @@ with tab_br:
                 with st.spinner("Searching recent videos…"):
                     res = find_breakouts(
                         yt, REGIONS[b_region], NAME_TO_CODE.get(b_lang) if b_lang != "Any" else None,
-                        days=b_days, query=b_query or None, pages=int(b_pages), max_subscribers=b_max_subs)
+                        days=b_days, query=b_query or None, pages=int(b_pages), max_subscribers=b_max_subs,
+                        min_views=b_min_views)
                 if res and b_label:
                     with st.spinner("Claude is labelling styles…"):
                         classify_styles(res)
@@ -470,6 +487,19 @@ with tab_br:
                 )
                 if c.button("Add →", key=f"br_{r['video_id']}"):
                     add_to_analysis(r["channel_id"], r["channel"])
+                if c.button("Luck?", key=f"cons_{r['video_id']}",
+                            help="Check the channel's other recent videos (~3 quota units)."):
+                    yt = yt_client()
+                    if yt:
+                        try:
+                            ss.setdefault("consistency", {})[r["video_id"]] = consistency(
+                                yt, r["channel_id"], r["views"], exclude=r["video_id"])
+                        except YouTubeError as e:
+                            st.error(str(e))
+                cons = ss.get("consistency", {}).get(r["video_id"])
+                if cons:
+                    b.caption(f"{cons['verdict']} · other {cons['videos']} videos: median "
+                              f"{cons['median_views']:,} views ({cons['ratio']:.0%} of this hit)")
 
 # ============================================================================= ④ analyse
 with tab_an:
@@ -725,7 +755,8 @@ with tab_mp:
 # ============================================================================= ⑥ history
 with tab_hi:
     kind_label = {"analysis": "Channel analyses", "prompt": "Master prompts", "ai_finder": "AI finder searches",
-                  "breakouts": "Breakout searches"}
+                  "breakouts": "Breakout searches", "niches": "Niche reports", "keywords": "Keyword scores",
+                  "ideas": "Video ideas", "script": "Scripts"}
     kind = st.radio("Show", list(kind_label), format_func=kind_label.get, horizontal=True)
     items = storage.history_list(kind)
     if not items:
@@ -756,9 +787,262 @@ with tab_hi:
                 st.success("Loaded into tab ②.")
             st.dataframe(pd.DataFrame(body)[["title", "channel", "views_per_hour", "ai_verdict", "ai_niche", "url"]]
                          if body else pd.DataFrame(), width="stretch")
+        elif kind in ("ideas", "script"):
+            if h1.button("Load", type="primary"):
+                ss["rs_" + kind] = body["markdown"]
+                st.success("Loaded into tab ⑦.")
+            st.markdown(body["markdown"])
+        elif kind == "niches":
+            if h1.button("Load", type="primary"):
+                ss.rs_niches = body
+                st.success("Loaded into tab ⑦.")
+            st.dataframe(pd.DataFrame(body).drop(columns=["winners"], errors="ignore"), width="stretch")
+        elif kind == "keywords":
+            if h1.button("Load", type="primary"):
+                ss.rs_kw_scores = body
+                st.success("Loaded into tab ⑦.")
+            st.dataframe(pd.DataFrame(body).drop(columns=["top_videos"], errors="ignore"), width="stretch")
         else:
             if h1.button("Load", type="primary"):
                 ss.breakouts = body
                 st.success("Loaded into tab ③.")
             st.dataframe(pd.DataFrame(body)[["title", "channel", "subscribers", "views", "breakout_ratio", "url"]]
                          if body else pd.DataFrame(), width="stretch")
+
+# ============================================================================= ⑦ niche → ideas → script
+with tab_rs:
+    st.markdown("A vidIQ-style workflow: **pick a niche → find keywords → research video ideas → write the "
+                "script.** Demand/competition are *estimates* from public YouTube data, not paid-tool numbers.")
+    r_niche, r_kw, r_ideas, r_script, r_goal = st.tabs(
+        ["1 · Compare niches", "2 · Keywords", "3 · Video ideas", "4 · Script", "5 · Goal & channel setup"])
+
+    # ---------------------------------------------------------------- 1. niches
+    with r_niche:
+        n_text = st.text_area("Niches to compare (one per line)",
+                              "relationship advice\nparenting tips\ncar maintenance\ncooking recipes", height=120)
+        c1, c2, c3, c4 = st.columns(4)
+        n_region = c1.selectbox("Region", list(REGIONS), key="n_region")
+        n_lang = c2.selectbox("Language", ["Any"] + LANG_CHOICES, key="n_lang")
+        n_days = c3.slider("Published in the last N days", 7, 180, 60, key="n_days")
+        n_fmt = c4.selectbox("Format", list(DURATIONS), index=1, key="n_fmt")
+        c5, c6, c7 = st.columns(3)
+        n_small = c5.select_slider("“Small channel” means under", [1_000, 5_000, 10_000, 50_000, 100_000],
+                                   value=10_000, format_func=lambda n: f"{n:,} subs", key="n_small")
+        n_minv = c6.select_slider("…with at least", [10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000],
+                                  value=100_000, format_func=lambda n: f"{n:,} views", key="n_minv")
+        n_aud = c7.selectbox("Main audience (for RPM)", list(AUDIENCE_FACTOR), index=2, key="n_aud")
+        niches = [n.strip() for n in n_text.splitlines() if n.strip()]
+        st.caption(f"Costs about {102 * len(niches):,} quota units ({len(niches)} niches × 1 search).")
+        if st.button("Compare niches", type="primary", disabled=not niches):
+            yt = yt_client()
+            if yt:
+                bar = st.progress(0.0)
+                try:
+                    ss.rs_niches = compare_niches(
+                        yt, niches, REGIONS[n_region], NAME_TO_CODE.get(n_lang) if n_lang != "Any" else None,
+                        days=n_days, duration=DURATIONS[n_fmt], small_subs=n_small, min_views=n_minv,
+                        audience=n_aud, progress=bar.progress)
+                    storage.history_save("niches", f"Niches: {', '.join(niches)[:80]}", ss.rs_niches)
+                except YouTubeError as e:
+                    st.error(str(e))
+        rep = ss.get("rs_niches")
+        if rep:
+            df = pd.DataFrame(rep).drop(columns=["winners"])
+            df["RPM (est.)"] = df.apply(lambda r: f"${r.rpm_low:g}–{r.rpm_high:g}", axis=1)
+            st.dataframe(df[["niche", "opportunity", "demand", "competition", "median_vph", "small_channel_wins",
+                             "small_winner_channels", "big_channel_share", "RPM (est.)", "rpm_group"]],
+                         width="stretch", hide_index=True)
+            st.caption("Scores are 0–10 estimates. **Opportunity** = demand × (10 − competition) / 10. "
+                       "**Small-channel wins** = videos from small channels that crossed your view bar — "
+                       "the best sign a new channel can break in. Press **Luck?** to see if the channel's other "
+                       "videos also do well.")
+            pick = st.selectbox("Show small-channel winners for", [r["niche"] for r in rep], key="n_pick")
+            row = next(r for r in rep if r["niche"] == pick)
+            if not row["winners"]:
+                st.info("No small-channel winners in this niche for these settings — a warning sign, "
+                        "or try more days / a lower view bar.")
+            for w in row["winners"]:
+                a, b, c = st.columns([1, 4, 1])
+                if w.get("thumbnail"):
+                    a.image(w["thumbnail"])
+                b.markdown(f"**[{w['title']}]({w['url']})**  \n{w['channel']} · {w['subscribers']:,} subs · "
+                           f"**{w['views']:,} views** · {w['views_per_hour']:,}/h · {w['format']}")
+                cons = ss.get("consistency", {}).get(w["video_id"])
+                if cons:
+                    b.caption(f"{cons['verdict']} · median of other videos {cons['median_views']:,}")
+                if c.button("Luck?", key=f"ncons_{w['video_id']}", help="~3 quota units"):
+                    yt = yt_client()
+                    if yt:
+                        ss.setdefault("consistency", {})[w["video_id"]] = consistency(
+                            yt, w["channel_id"], w["views"], exclude=w["video_id"])
+                        st.rerun()
+                if c.button("Add →", key=f"nadd_{w['video_id']}"):
+                    add_to_analysis(w["channel_id"], w["channel"])
+            if ai.available() and row["winners"] and st.button("Explain the title & thumbnail patterns"):
+                with st.spinner("Claude is looking at the winners…"):
+                    try:
+                        content = [{"type": "image", "source": {"type": "url", "url": w["thumbnail"]}}
+                                   for w in row["winners"][:10] if w.get("thumbnail")]
+                        content.append({"type": "text", "text": (
+                            "These thumbnails belong to these small-channel videos that got many views:\n"
+                            + "\n".join(f"- {w['title']} ({w['views']:,} views)" for w in row["winners"][:10])
+                            + "\n\nIn Markdown: 1) the title patterns they share (with fill-in-the-blank templates), "
+                              "2) the thumbnail patterns (layout, faces, text, colours), 3) five new title + "
+                              "thumbnail concepts for the niche that follow the patterns without copying.")})
+                        ss.rs_patterns = ai.stream_text("You are a YouTube packaging expert.",
+                                                        [{"role": "user", "content": content}], effort="medium")
+                    except Exception as e:
+                        claude_error(e)
+            if ss.get("rs_patterns"):
+                st.markdown(ss.rs_patterns)
+
+    # ---------------------------------------------------------------- 2. keywords
+    with r_kw:
+        k1, k2, k3 = st.columns([3, 1, 1])
+        seed = k1.text_input("Seed keyword / niche", value=(ss.get("rs_niches") or [{}])[0].get("niche", ""),
+                             key="kw_seed")
+        kw_region = k2.selectbox("Region", list(REGIONS), key="kw_region")
+        kw_lang = k3.selectbox("Language", ["Any"] + LANG_CHOICES, key="kw_lang")
+        deep = st.checkbox("Deep expand (seed + a…z, how/why/best… — about 30 free lookups)", value=True)
+        if st.button("Find keyword ideas", disabled=not seed.strip()):
+            hl = NAME_TO_CODE.get(kw_lang, "en") if kw_lang != "Any" else "en"
+            with st.spinner("Reading YouTube search suggestions…"):
+                ss.rs_keywords = expand_keywords(seed, hl=hl, gl=REGIONS[kw_region], deep=deep)
+            ss.kw_chosen = [k["keyword"] for k in ss.rs_keywords[:5]]
+            if not ss.rs_keywords:
+                st.warning("No suggestions came back (suggestqueries.google.com unreachable?). You can still "
+                           "type keywords below and score them.")
+        kws = ss.get("rs_keywords") or []
+        if kws:
+            st.caption(f"{len(kws)} phrases people actually type. **Suggest score** (0–10) = how strongly YouTube "
+                       "suggests it — a free proxy for search demand.")
+            st.dataframe(pd.DataFrame(kws), width="stretch", hide_index=True, height=260)
+        options = [k["keyword"] for k in kws]
+        ss.kw_chosen = [k for k in ss.get("kw_chosen", []) if k in options]
+        chosen = st.multiselect("Keywords to score (each costs ~102 quota units)", options, key="kw_chosen")
+        extra = st.text_input("…or add your own (comma-separated)", key="kw_extra")
+        chosen = chosen + [e.strip() for e in extra.split(",") if e.strip()]
+        if st.button("Score demand vs competition", type="primary", disabled=not chosen):
+            yt = yt_client()
+            if yt:
+                bar = st.progress(0.0)
+                out = []
+                try:
+                    for i, k in enumerate(chosen):
+                        out.append(keyword_metrics(yt, k, REGIONS[kw_region],
+                                                   NAME_TO_CODE.get(kw_lang) if kw_lang != "Any" else None))
+                        bar.progress((i + 1) / len(chosen))
+                except YouTubeError as e:
+                    st.error(str(e))
+                if out:
+                    for o in out:
+                        o.update(rpm_estimate(o["keyword"]))
+                    out.sort(key=lambda o: -o["opportunity"])
+                    ss.rs_kw_scores = out
+                    ss.kw_picked = [s["keyword"] for s in out if s["opportunity"] >= 3][:10] or [out[0]["keyword"]]
+                    ss.i_kw = "\n".join(ss.kw_picked)
+                    storage.history_save("keywords", f"Keywords: {', '.join(chosen)[:80]}", out)
+        scores = ss.get("rs_kw_scores")
+        if scores:
+            df = pd.DataFrame(scores).drop(columns=["top_videos"])
+            st.dataframe(df[["keyword", "opportunity", "demand", "competition", "median_views_per_day", "results",
+                             "big_channel_share", "small_channel_wins", "rpm_group"]],
+                         width="stretch", hide_index=True)
+            st.caption("Good targets: **high demand, low/medium competition**, and some small-channel wins. "
+                       "`results` is YouTube's own rough count of matching videos.")
+            ss.kw_picked = [k for k in ss.get("kw_picked", []) if k in {s["keyword"] for s in scores}]
+            st.multiselect("Send to video ideas (step 3)", [s["keyword"] for s in scores], key="kw_picked",
+                           on_change=lambda: ss.update(i_kw="\n".join(ss.kw_picked)))
+
+    # ---------------------------------------------------------------- 3. ideas
+    with r_ideas:
+        st.markdown("Uses **your research prompt** (30 researched ideas, title angles, ranking) plus the real "
+                    "YouTube numbers from step 2.")
+        ss.setdefault("i_kw", "")
+        i_kw = st.text_area("Keywords (one per line)", height=120, key="i_kw")
+        i1, i2 = st.columns(2)
+        i_lang = i1.text_input("Title language (optional)", placeholder="e.g. Hindi, Hinglish", key="i_lang")
+        i_web = i2.checkbox("Let Claude research the web (recommended)", value=True, key="i_web")
+        i_note = st.text_input("Channel / audience notes (optional)",
+                               placeholder="e.g. faceless AI-voice channel for Indian parents", key="i_note")
+        if not ai.available():
+            st.warning("Needs an Anthropic API key (sidebar).")
+        keywords = [k.strip() for k in i_kw.splitlines() if k.strip()]
+        if st.button("Generate video ideas", type="primary", disabled=not (keywords and ai.available())):
+            rows = [s for s in (ss.get("rs_kw_scores") or []) if s["keyword"] in keywords]
+            with st.spinner("Claude is researching and writing ideas — this can take a few minutes…"):
+                try:
+                    ss.rs_ideas = generate_ideas(keywords, rows, i_lang, i_note, web_search=i_web)
+                    storage.history_save("ideas", f"Ideas: {', '.join(keywords)[:80]}", {"markdown": ss.rs_ideas})
+                except Exception as e:
+                    claude_error(e)
+        if ss.get("rs_ideas"):
+            st.download_button("⬇️ Download ideas (.md)", ss.rs_ideas, "video_ideas.md")
+            st.markdown(ss.rs_ideas)
+
+    # ---------------------------------------------------------------- 4. script
+    with r_script:
+        st.markdown("Uses **your storytelling script prompt** (hook → countdown 7…1 → big reveal → routine → "
+                    "ending). Output is narration only, ready for voice-over.")
+        idea = st.text_area("Video idea (paste one from step 3)", height=100, key="s_idea")
+        s1, s2, s3 = st.columns(3)
+        length = s1.selectbox("Length", ["long", "short60", "short30"], key="s_len", format_func={
+            "long": "Long video (14–16 min, as in the prompt)", "short60": "Short (~60 s)",
+            "short30": "Short (~30 s)"}.get)
+        s_lang = s2.text_input("Narration language", value="English", key="s_lang")
+        s_web = s3.checkbox("Research the web first", value=True, key="s_web")
+        s_narr = st.text_input("Narrator / channel identity (optional)",
+                               placeholder="leave empty for a neutral narrator", key="s_narr")
+        ref = reference_notes_from_analysis(ss.get("analysis"))
+        use_ref = st.checkbox("Match the pacing of the channel analysed in tab ④", value=bool(ref),
+                              disabled=not ref, key="s_ref")
+        if not ai.available():
+            st.warning("Needs an Anthropic API key (sidebar).")
+        if st.button("Write script", type="primary", disabled=not (idea.strip() and ai.available())):
+            with st.spinner("Claude is researching and writing — long scripts can take several minutes…"):
+                try:
+                    ss.rs_script = write_script(idea, length, s_lang, s_narr, ref if use_ref else "",
+                                                web_search=s_web)
+                    storage.history_save("script", f"Script: {idea.strip()[:80]}", {"markdown": ss.rs_script})
+                except Exception as e:
+                    claude_error(e)
+        if ss.get("rs_script"):
+            words = len(ss.rs_script.split())
+            st.caption(f"≈{words:,} words ≈ {words / 150:.1f} min at 150 words/min (includes headings/sources).")
+            st.download_button("⬇️ Download script (.md)", ss.rs_script, "script.md")
+            st.markdown(ss.rs_script)
+            st.info("Next: tab ⑤ turns a channel analysis into visual/voice prompts for making the video.")
+
+    # ---------------------------------------------------------------- 5. goal & setup
+    with r_goal:
+        st.subheader("💰 Income goal")
+        g1, g2, g3, g4 = st.columns(4)
+        income = g1.number_input("Monthly income goal ($)", 10.0, 1_000_000.0, 1000.0, step=100.0)
+        g_niche = g2.text_input("Niche (for RPM)", value=(ss.get("rs_niches") or [{}])[0].get("niche", ""))
+        g_aud = g3.selectbox("Audience", list(AUDIENCE_FACTOR), index=2, key="g_aud")
+        g_fmt = g4.selectbox("Format", ["long", "short"], key="g_fmt")
+        est = rpm_estimate(g_niche, g_aud, g_fmt)
+        rpm = st.slider("RPM to plan with ($ per 1,000 views)", 0.01, 40.0,
+                        float(round((est["rpm_low"] + est["rpm_high"]) / 2, 2)), step=0.01,
+                        help=f"Estimate for '{est['rpm_group']}': ${est['rpm_low']}–{est['rpm_high']}")
+        per_week = st.slider("Videos per week", 1, 21, 3)
+        plan = goal_plan(income, rpm, per_week)
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Views / month", f"{plan['views_per_month']:,}")
+        m2.metric("Views / day", f"{plan['views_per_day']:,}")
+        m3.metric("Views per video", f"{plan['views_per_video']:,}")
+        m4.metric("Per year", f"${plan['yearly_income']:,}")
+        st.caption("RPM ranges are rough public estimates — your real RPM shows in YouTube Studio → Analytics → "
+                   "Revenue after monetization.")
+        st.markdown("**Monetization (YouTube Partner Program)**\n" + "\n".join(f"- {r}" for r in YPP_RULES))
+
+        st.subheader("✅ Channel setup checklist")
+        for i, (item, where) in enumerate(SETUP_CHECKLIST):
+            st.checkbox(f"{item} — _{where}_", key=f"setup_{i}")
+        kw_pool = [s["keyword"] for s in (ss.get("rs_kw_scores") or [])] or [k["keyword"] for k in
+                                                                            (ss.get("rs_keywords") or [])[:20]]
+        if kw_pool:
+            st.markdown("**Channel keywords** (paste into Studio → Settings → Channel → Keywords):")
+            st.code(channel_keywords(kw_pool), language=None)
+        else:
+            st.caption("Run step 2 to get channel keywords from your research.")
