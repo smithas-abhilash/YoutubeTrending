@@ -186,3 +186,18 @@ def storage_keys():
     import sqlite3
     with sqlite3.connect(research.storage.DB_PATH) as c:
         return [r[0] for r in c.execute("SELECT key FROM kv")]
+
+
+def test_exclude_categories_everywhere():
+    from ytrend import ai_finder, trending
+    ex = ["Entertainment"]  # the fake API files every video under Entertainment
+    found, funnel = ai_finder.discover(client(), ["ai"], "IN", None, exclude_categories=ex)
+    assert found == [] and funnel["after excluded categories"] == 0
+    found, funnel = ai_finder.discover(client(), ["ai"], "IN", None, exclude_categories=["Gaming"], min_vph=1)
+    assert found and funnel["after excluded categories"] == 6
+    rows, funnel = ai_finder.scan_channels(client(), ["UCaaaaaaaaaaaaaaaaaaaaaa"], days=30, exclude_categories=ex)
+    assert rows == [] and funnel["after excluded categories"] == 0
+    assert trending.find_breakouts(client(), "IN", None, exclude_categories=ex) == []
+    assert trending.find_breakouts(client(), "IN", None, exclude_categories=["Music"])
+    rep = research.compare_niches(client(), ["horror story"], "IN", exclude_categories=ex)
+    assert rep[0]["videos_checked"] == 0 and rep[0]["winners"] == []

@@ -182,6 +182,7 @@ def find_breakouts(
     pages: int = 1,
     max_subscribers: int = 500_000,
     min_views: int = 0,
+    exclude_categories: list[str] | None = None,
 ) -> list[dict]:
     """Recent videos that got far more views than their channel's size would predict.
 
@@ -193,7 +194,10 @@ def find_breakouts(
     if not videos:
         return []
     cats = yt.categories(region or "US")
-    rows = [_video_row(v, cats) for v in videos]
+    excluded = set(exclude_categories or [])
+    rows = [r for r in (_video_row(v, cats) for v in videos) if r["category"] not in excluded]
+    if not rows:
+        return []
     subs = {}
     for ch in yt.channels({r["channel_id"] for r in rows}):
         st = ch.get("statistics", {})

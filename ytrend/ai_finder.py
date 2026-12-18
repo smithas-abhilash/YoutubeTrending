@@ -100,7 +100,10 @@ def _enrich(yt: YouTubeClient, rows: list[dict]) -> None:
 
 
 def _filter(rows: list[dict], funnel: dict, min_vph: int, max_subscribers: int | None,
-            exclude_tutorials: bool) -> list[dict]:
+            exclude_tutorials: bool, exclude_categories: list[str] | None = None) -> list[dict]:
+    if exclude_categories:
+        rows = [r for r in rows if r["category"] not in set(exclude_categories)]
+        funnel["after excluded categories"] = len(rows)
     if exclude_tutorials:
         rows = [r for r in rows if not r["tutorial"]]
         funnel["after removing tutorials"] = len(rows)
@@ -124,6 +127,7 @@ def discover(
     max_subscribers: int | None = None,
     min_vph: int = 0,
     exclude_tutorials: bool = True,
+    exclude_categories: list[str] | None = None,
     progress=None,
 ) -> tuple[list[dict], dict]:
     """Search each query for recent high-view videos. Returns (rows by VPH, funnel counts)."""
@@ -143,7 +147,7 @@ def discover(
     if not out:
         return [], funnel
     _enrich(yt, out)
-    return _filter(out, funnel, min_vph, max_subscribers, exclude_tutorials), funnel
+    return _filter(out, funnel, min_vph, max_subscribers, exclude_tutorials, exclude_categories), funnel
 
 
 # ---------------------------------------------------------------- seed expansion
@@ -186,6 +190,7 @@ def scan_channels(
     days: int = 7,
     per_channel: int = 15,
     min_vph: int = 0,
+    exclude_categories: list[str] | None = None,
     progress=None,
 ) -> tuple[list[dict], dict]:
     """Latest uploads of the given channels, ranked by views per hour (~3 units per channel)."""
@@ -205,7 +210,8 @@ def scan_channels(
     if not out:
         return [], funnel
     _enrich(yt, out)
-    return _filter(out, funnel, min_vph, None, exclude_tutorials=False), funnel
+    return _filter(out, funnel, min_vph, None, exclude_tutorials=False,
+                   exclude_categories=exclude_categories), funnel
 
 
 # ---------------------------------------------------------------- Claude + niches

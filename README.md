@@ -37,9 +37,11 @@ Without an Anthropic key the app still works. It skips the Claude features and b
 - Each video is judged AI or not using YouTube's "altered or synthetic content" disclosure and AI terms in the metadata. Optionally, Claude also looks at the thumbnail and gives a verdict, a reason, and the video's niche.
 - Results are grouped into **AI niches ranked by median VPH**, so you can see which type of AI video is working right now.
 - Each keyword costs 100 quota units per page, and results are cached for 6 hours.
+- **Exclude categories** excludes only Gaming by default. AI animation is often filed under Film & Animation and AI songs under Music, so excluding those would hide real AI videos.
 
 **③ Breakout finder.** Finds recent videos from small channels that got far more views than their subscriber count would predict. These are the most copyable formats. Each search page costs 100 quota units.
 - **Min views** plus **Max channel subscribers** (e.g. 500,000 views and 10,000 subs) shows small channels that are blowing up.
+- **Exclude categories** (Music, Film & Animation and Gaming by default) drops trailers, music videos and gaming clips.
 - **Luck?** checks the channel's other recent videos (~3 units). It tells you whether the format keeps working or the hit was a one-off.
 
 **④ Analyse channels.** Enter one channel, or several to blend them into one shared formula. It reports:
@@ -59,7 +61,7 @@ Without an Anthropic key the app still works. It skips the Claude features and b
 
 **⑦ 🔬 Niche → ideas → script.** A vidIQ-style workflow in five steps, plus a **🔥 Trending keywords** view:
 - **🔥 Trending keywords.** Scans the most-viewed uploads of the last few days, for a region, language and format such as Shorts. Optionally it narrows to your topics and skips excluded categories (Music, Film & Animation and Gaming by default). It then ranks the **hashtags, tags and title phrases** that several fast-growing channels share, weighted by views/hour. Run it again on a later day and each keyword is marked 🆕 new, 📈 rising, 📉 cooling or ➡️ steady. You can send picked keywords straight to step 2 (score them) or step 3 (video ideas). Each topic costs ~100 units per page.
-1. **Compare niches.** For each niche you get demand, competition, opportunity (0–10), median views/hour, **small-channel wins** with their thumbnails and titles, and an **RPM estimate**. Claude can explain the title and thumbnail patterns. Costs ~102 units per niche.
+1. **Compare niches.** For each niche you get demand, competition, opportunity (0–10), median views/hour, **small-channel wins** with their thumbnails and titles, and an **RPM estimate**. Excluded categories are skipped, like elsewhere. Claude can explain the title and thumbnail patterns. Costs ~102 units per niche.
 2. **Keywords.** Grows a seed keyword into the phrases people actually type, using free YouTube search suggestions. Then it scores the ones you pick on demand vs competition (~102 units each).
 3. **Video ideas.** Runs your research prompt (`ytrend/prompts.py`), fed with the real YouTube numbers from step 2. Claude can search the web for sources.
 4. **Script.** Runs your storytelling script prompt: hook, countdown 7→1, big reveal, routine, ending. Long video (14–16 min), or a ~60 s / ~30 s Short. You can set the narration language, and optionally match the pacing of the channel analysed in ④.

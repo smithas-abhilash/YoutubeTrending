@@ -193,14 +193,14 @@ def keyword_metrics(yt: YouTubeClient, keyword: str, region: str | None = None, 
 def compare_niches(yt: YouTubeClient, niches: list[str], region: str | None = None, language: str | None = None,
                    days: int = 30, duration: str | None = None, small_subs: int = 10_000,
                    min_views: int = 100_000, audience: str = "Global mix",
-                   progress: Callable[[float], None] | None = None) -> list[dict]:
+                   exclude_categories: list[str] | None = None, progress: Callable[[float], None] | None = None) -> list[dict]:
     """Side-by-side niche report from each niche's most-viewed recent videos (~102 units per niche)."""
     out = []
     fmt = "short" if duration == "short" else "long"
     for i, niche in enumerate(niches):
         videos, total = yt.search_with_total(niche, region=region, language=language, order="viewCount", limit=50,
                                              published_after=_since(days), duration=duration)
-        rows = _rows(yt, videos, region)
+        rows = [r for r in _rows(yt, videos, region) if r["category"] not in set(exclude_categories or [])]
         known = [r for r in rows if r["subscribers"] is not None]
         winners = sorted((r for r in known if r["subscribers"] < small_subs and r["views"] >= min_views),
                          key=lambda r: -r["views"])

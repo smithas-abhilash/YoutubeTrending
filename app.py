@@ -345,6 +345,9 @@ with tab_ai:
     a_verify = v1.checkbox("Verify with Claude (thumbnails)", value=ai.available(), disabled=not ai.available())
     a_thumbs = v2.checkbox("Include thumbnails in the check", value=True, disabled=not a_verify)
     a_no_tut = v3.checkbox("Remove tutorials / 'kaise banaye' videos", value=True)
+    a_excl = st.multiselect("Exclude categories", CATEGORIES, default=["Gaming"], key="a_excl",
+                            help="Only Gaming by default: AI animation is often filed under Film & Animation "
+                                 "and AI songs under Music, so excluding those would hide real AI videos.")
 
     region_code = None if a_region == "Any" else REGIONS[a_region]
     lang_code = NAME_TO_CODE.get(a_lang) if a_lang != "Any" else None
@@ -381,7 +384,8 @@ with tab_ai:
         if st.button("Find AI videos", type="primary", disabled=not queries):
             _run("keywords", lambda yt, p: discover(
                 yt, queries, region_code, lang_code, days=a_days, duration=DURATIONS[a_fmt], pages=int(a_pages),
-                max_subscribers=max_subs, min_vph=a_min_vph, exclude_tutorials=a_no_tut, progress=p))
+                max_subscribers=max_subs, min_vph=a_min_vph, exclude_tutorials=a_no_tut,
+                exclude_categories=a_excl, progress=p))
 
     elif mode == "🌱 Similar to channels I like":
         seeds_text = st.text_area("AI channels you like — one per line (@handle, URL, or any of their video links)",
@@ -405,7 +409,7 @@ with tab_ai:
                     _run("similar to " + ", ".join(seeds)[:60], lambda yt_, p: discover(
                         yt_, qs, region_code, lang_code, days=a_days, duration=DURATIONS[a_fmt],
                         pages=int(a_pages), max_subscribers=max_subs, min_vph=a_min_vph,
-                        exclude_tutorials=a_no_tut, progress=p))
+                        exclude_tutorials=a_no_tut, exclude_categories=a_excl, progress=p))
         if ss.get("seed_queries"):
             st.caption("Queries built from your channels: " + ", ".join(ss.seed_queries)
                        + " · the seed channels were also added to your ⭐ watchlist.")
@@ -423,7 +427,8 @@ with tab_ai:
                     st.rerun()
             if st.button("Check watchlist", type="primary"):
                 _run("watchlist", lambda yt, p: scan_channels(
-                    yt, [w["channel_id"] for w in wl], days=a_days, min_vph=a_min_vph, progress=p))
+                    yt, [w["channel_id"] for w in wl], days=a_days, min_vph=a_min_vph,
+                    exclude_categories=a_excl, progress=p))
 
     if ss.get("ai_found") is not None:
         st.divider()
@@ -446,6 +451,8 @@ with tab_br:
     b_min_views = st.select_slider("Min views", [0, 10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000],
                                    value=0, format_func=lambda n: f"{n:,}",
                                    help="e.g. 500,000 + max 10,000 subs = small channels blowing up.")
+    b_excl = st.multiselect("Exclude categories", CATEGORIES, default=["Music", "Film & Animation", "Gaming"],
+                            key="b_excl", help="Trailers, music videos and gaming clips usually aren't copyable.")
     b_label = st.checkbox("Label styles with Claude", value=ai.available(), disabled=not ai.available(),
                           key="b_label")
 
@@ -457,7 +464,7 @@ with tab_br:
                     res = find_breakouts(
                         yt, REGIONS[b_region], NAME_TO_CODE.get(b_lang) if b_lang != "Any" else None,
                         days=b_days, query=b_query or None, pages=int(b_pages), max_subscribers=b_max_subs,
-                        min_views=b_min_views)
+                        min_views=b_min_views, exclude_categories=b_excl)
                 if res and b_label:
                     with st.spinner("Claude is labelling styles…"):
                         classify_styles(res)
@@ -901,6 +908,8 @@ with tab_rs:
         n_minv = c6.select_slider("…with at least", [10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000],
                                   value=100_000, format_func=lambda n: f"{n:,} views", key="n_minv")
         n_aud = c7.selectbox("Main audience (for RPM)", list(AUDIENCE_FACTOR), index=2, key="n_aud")
+        n_excl = st.multiselect("Exclude categories", CATEGORIES, default=["Music", "Film & Animation", "Gaming"],
+                                key="n_excl", help="Videos in these categories are ignored in every niche.")
         niches = [n.strip() for n in n_text.splitlines() if n.strip()]
         st.caption(f"Costs about {102 * len(niches):,} quota units ({len(niches)} niches × 1 search).")
         if st.button("Compare niches", type="primary", disabled=not niches):
@@ -911,7 +920,7 @@ with tab_rs:
                     ss.rs_niches = compare_niches(
                         yt, niches, REGIONS[n_region], NAME_TO_CODE.get(n_lang) if n_lang != "Any" else None,
                         days=n_days, duration=DURATIONS[n_fmt], small_subs=n_small, min_views=n_minv,
-                        audience=n_aud, progress=bar.progress)
+                        audience=n_aud, exclude_categories=n_excl, progress=bar.progress)
                     storage.history_save("niches", f"Niches: {', '.join(niches)[:80]}", ss.rs_niches)
                 except YouTubeError as e:
                     st.error(str(e))
