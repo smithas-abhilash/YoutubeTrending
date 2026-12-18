@@ -837,6 +837,8 @@ with tab_rs:
                                  placeholder="empty = everything popular · e.g. ai story, bhakti, horror")
         t_pages = t6.number_input("Pages per topic", 1, 3, 1, key="t_pages")
         t_minch = t7.number_input("Min channels", 2, 10, 2, key="t_minch")
+        t_excl = st.multiselect("Exclude categories", CATEGORIES, default=["Music", "Film & Animation", "Gaming"],
+                                key="t_excl", help="Videos in these YouTube categories are ignored.")
         t_chart = st.checkbox("Also include YouTube's trending chart (1 unit, mostly long videos)", key="t_chart")
         topics = [t.strip() for t in t_topics.split(",") if t.strip()]
         st.caption(f"Costs about {100 * int(t_pages) * max(len(topics), 1):,} quota units. Run it again on "
@@ -849,14 +851,17 @@ with tab_rs:
                     ss.rs_trend = trending_keywords(
                         yt, REGIONS[t_region], NAME_TO_CODE.get(t_lang) if t_lang != "Any" else None,
                         days=t_days, duration=DURATIONS[t_fmt], queries=topics or None, pages=int(t_pages),
-                        include_chart=t_chart, min_channels=int(t_minch), progress=bar.progress)
+                        include_chart=t_chart, min_channels=int(t_minch), exclude_categories=t_excl,
+                        progress=bar.progress)
                     storage.history_save("trend_kw", f"Trending keywords {t_region}/{t_lang}/{t_fmt} "
                                          f"{', '.join(topics) or 'all'}", ss.rs_trend)
                 except YouTubeError as e:
                     st.error(str(e))
         tr = ss.get("rs_trend")
         if tr:
-            st.caption(f"{tr['videos_scanned']} videos scanned for: {', '.join(tr['queries'])}.")
+            st.caption(f"{tr['videos_scanned']} videos scanned for: {', '.join(tr['queries'])}"
+                       + (f" · {tr['excluded_videos']} skipped by excluded categories" if tr.get("excluded_videos")
+                          else "") + ".")
             if not tr["keywords"]:
                 st.info("No keyword was shared by enough channels — try more days, more pages or Min channels 2.")
             else:

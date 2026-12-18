@@ -176,6 +176,11 @@ def test_trending_keywords(monkeypatch):
     assert kws2["haunted village"] == "🆕 new" and kws2["#bhootkikahani"] == "➡️ steady"
     assert len(research.storage.kv_get(key)) == 2
 
+    # Excluding the only category drops every video.
+    none = research.trending_keywords(client(), "IN", None, days=30, duration=None,
+                                      exclude_categories=["Entertainment"])
+    assert none["keywords"] == [] and none["excluded_videos"] == 6 and none["videos_scanned"] == 0
+
 
 def storage_keys():
     import sqlite3

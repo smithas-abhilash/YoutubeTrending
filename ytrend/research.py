@@ -342,7 +342,7 @@ def video_terms(video: dict) -> dict[str, str]:
 def trending_keywords(yt: YouTubeClient, region: str | None, language: str | None = None, days: int = 3,
                       duration: str | None = "short", queries: list[str] | None = None, pages: int = 1,
                       include_chart: bool = False, min_channels: int = 2, top: int = 60,
-                      progress: Callable[[float], None] | None = None) -> dict:
+                      exclude_categories: list[str] | None = None, progress: Callable[[float], None] | None = None) -> dict:
     """Keywords shared by the videos gaining views fastest right now, weighted by views/hour.
 
     One search page (100 units) per query; with no queries it searches all recent
@@ -362,11 +362,16 @@ def trending_keywords(yt: YouTubeClient, region: str | None, language: str | Non
         for v in yt.trending(region or "US", limit=50):
             if hours_since(v["snippet"]["publishedAt"]) <= days * 24:
                 raw.setdefault(v["id"], v)
+    excluded = set(exclude_categories or [])
+    rows_by_id = {vid: _video_row(v, cats) for vid, v in raw.items()}
+    skipped = [vid for vid, r in rows_by_id.items() if r["category"] in excluded]
+    for vid in skipped:
+        raw.pop(vid)
     channel_keys = {_norm(v["snippet"]["channelTitle"]) for v in raw.values()}
 
     stats: dict[str, dict] = {}
-    for v in raw.values():
-        row = _video_row(v, cats)
+    for vid, v in raw.items():
+        row = rows_by_id[vid]
         for key, display in video_terms(v).items():
             if key in channel_keys:
                 continue
@@ -401,8 +406,10 @@ def trending_keywords(yt: YouTubeClient, region: str | None, language: str | Non
             continue
         kept.append(r)
     kept = kept[:top]
-    _mark_movement(kept, f"trendkw?{region}|{language}|{duration}|{','.join(q or '*' for q in queries)}")
-    return {"keywords": kept, "videos_scanned": len(raw), "queries": [q or "(everything popular)" for q in queries]}
+    _mark_movement(kept, f"trendkw?{region}|{language}|{duration}|{','.join(q or '*' for q in queries)}|"
+                         f"{','.join(sorted(excluded))}")
+    return {"keywords": kept, "videos_scanned": len(raw), "excluded_videos": len(skipped),
+            "queries": [q or "(everything popular)" for q in queries]}
 
 
 def _mark_movement(rows: list[dict], key: str, min_gap_h: float = 12) -> None:
