@@ -386,7 +386,7 @@ def trending_keywords(yt: YouTubeClient, region: str | None, language: str | Non
         if len(s["channels"]) < min_channels:
             continue
         display = max(s["display"], key=lambda d: (" " in d, s["display"][d], -len(d)))
-        best = max(s["videos"], key=lambda r: r["views_per_hour"])
+        ranked = sorted({r["video_id"]: r for r in s["videos"]}.values(), key=lambda r: -r["views_per_hour"])
         out.append({
             "keyword": display,
             "kind": "hashtag" if display.startswith("#") else "phrase/tag",
@@ -394,8 +394,7 @@ def trending_keywords(yt: YouTubeClient, region: str | None, language: str | Non
             "channels": len(s["channels"]),
             "videos": len(s["videos"]),
             "median_vph": round(median(r["views_per_hour"] for r in s["videos"])),
-            "top_video": best["title"],
-            "top_video_url": best["url"],
+            "_examples": [(r["video_id"], r["title"], r["url"]) for r in ranked[:10]],
         })
     out.sort(key=lambda r: (-r["score"], -r["channels"]))
     # Drop a phrase when a longer phrase with nearly the same reach already covers it.
@@ -406,6 +405,14 @@ def trending_keywords(yt: YouTubeClient, region: str | None, language: str | Non
             continue
         kept.append(r)
     kept = kept[:top]
+    # Show a different example video per keyword where possible: a video tagged with many
+    # related keywords would otherwise be the example for all of them.
+    used: set[str] = set()
+    for r in kept:
+        ex = r.pop("_examples")
+        vid, title, url = next((e for e in ex if e[0] not in used), ex[0])
+        used.add(vid)
+        r["example_video"], r["example_url"] = title, url
     _mark_movement(kept, f"trendkw?{region}|{language}|{duration}|{','.join(q or '*' for q in queries)}|"
                          f"{','.join(sorted(excluded))}")
     return {"keywords": kept, "videos_scanned": len(raw), "excluded_videos": len(skipped),

@@ -164,6 +164,8 @@ def test_trending_keywords(monkeypatch):
     assert all(r["channels"] >= 2 for r in res["keywords"])
     assert not any("chan" in k for k in kws)  # channel names are not keywords
     assert all(r["trend"] == "" for r in res["keywords"])  # first run: nothing to compare
+    urls = [r["example_url"] for r in res["keywords"]]
+    assert len(set(urls)) == len(urls)  # each keyword gets its own example while videos last
 
     # A run from >12 h ago without "haunted village" makes it new.
     key = next(iter(storage_keys()))

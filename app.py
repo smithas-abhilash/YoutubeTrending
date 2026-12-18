@@ -876,14 +876,17 @@ with tab_rs:
                 rows = [r for r in tr["keywords"] if kind == "All"
                         or (kind == "Hashtags") == (r["kind"] == "hashtag")]
                 st.dataframe(pd.DataFrame(rows)[["keyword", "trend", "score", "channels", "videos", "median_vph",
-                                                 "top_video", "top_video_url"]],
+                                                 "example_video", "example_url"]],
                              width="stretch", hide_index=True,
-                             column_config={"top_video_url": st.column_config.LinkColumn("watch", display_text="▶"),
+                             column_config={"example_url": st.column_config.LinkColumn("watch", display_text="▶"),
+                                            "example_video": st.column_config.TextColumn(
+                                                "example video", help="Fastest video using this keyword that "
+                                                "isn't already the example for a higher keyword."),
                                             "score": st.column_config.ProgressColumn(
                                                 "score", min_value=0,
                                                 max_value=max(r["score"] for r in tr["keywords"]), format="%.1f")})
                 st.caption("**score** = sum over channels of log10(1 + views/hour), so many fast channels beat one "
-                           "huge video. Hashtags are shown without spaces; search YouTube for them to see examples.")
+                           "huge video. Each row shows a different example video where possible. Hashtags are shown without spaces; search YouTube for them to see examples.")
                 t_pick = st.multiselect("Pick keywords", [r["keyword"] for r in rows], key="t_pick")
                 p1, p2 = st.columns(2)
                 if p1.button("Send to 2 · Keywords (score them)", disabled=not t_pick):
