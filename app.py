@@ -38,6 +38,7 @@ from ytrend.research import (
     goal_plan,
     keyword_metrics,
     rpm_estimate,
+    trending_keywords,
 )
 from ytrend.trending import (
     classify_styles,
@@ -756,7 +757,7 @@ with tab_mp:
 with tab_hi:
     kind_label = {"analysis": "Channel analyses", "prompt": "Master prompts", "ai_finder": "AI finder searches",
                   "breakouts": "Breakout searches", "niches": "Niche reports", "keywords": "Keyword scores",
-                  "ideas": "Video ideas", "script": "Scripts"}
+                  "ideas": "Video ideas", "script": "Scripts", "trend_kw": "Trending keywords"}
     kind = st.radio("Show", list(kind_label), format_func=kind_label.get, horizontal=True)
     items = storage.history_list(kind)
     if not items:
@@ -792,6 +793,11 @@ with tab_hi:
                 ss["rs_" + kind] = body["markdown"]
                 st.success("Loaded into tab ⑦.")
             st.markdown(body["markdown"])
+        elif kind == "trend_kw":
+            if h1.button("Load", type="primary"):
+                ss.rs_trend = body
+                st.success("Loaded into tab ⑦.")
+            st.dataframe(pd.DataFrame(body["keywords"]), width="stretch")
         elif kind == "niches":
             if h1.button("Load", type="primary"):
                 ss.rs_niches = body
@@ -813,8 +819,67 @@ with tab_hi:
 with tab_rs:
     st.markdown("A vidIQ-style workflow: **pick a niche → find keywords → research video ideas → write the "
                 "script.** Demand/competition are *estimates* from public YouTube data, not paid-tool numbers.")
-    r_niche, r_kw, r_ideas, r_script, r_goal = st.tabs(
-        ["1 · Compare niches", "2 · Keywords", "3 · Video ideas", "4 · Script", "5 · Goal & channel setup"])
+    r_trend, r_niche, r_kw, r_ideas, r_script, r_goal = st.tabs(
+        ["🔥 Trending keywords", "1 · Compare niches", "2 · Keywords", "3 · Video ideas", "4 · Script",
+         "5 · Goal & channel setup"])
+
+    # ---------------------------------------------------------------- 0. trending keywords
+    with r_trend:
+        st.markdown("Hashtags, tags and title phrases shared by the videos **gaining views fastest right now**, "
+                    "ranked by views/hour. A keyword must appear on at least two channels.")
+        t1, t2, t3, t4 = st.columns(4)
+        t_region = t1.selectbox("Region", list(REGIONS), key="t_region")
+        t_lang = t2.selectbox("Language", ["Any"] + LANG_CHOICES, key="t_lang")
+        t_days = t3.slider("Published in the last N days", 1, 14, 3, key="t_days")
+        t_fmt = t4.selectbox("Format", list(DURATIONS), key="t_fmt")
+        t5, t6, t7 = st.columns([3, 1, 1])
+        t_topics = t5.text_input("Topics (optional, comma-separated)", key="t_topics",
+                                 placeholder="empty = everything popular · e.g. ai story, bhakti, horror")
+        t_pages = t6.number_input("Pages per topic", 1, 3, 1, key="t_pages")
+        t_minch = t7.number_input("Min channels", 2, 10, 2, key="t_minch")
+        t_chart = st.checkbox("Also include YouTube's trending chart (1 unit, mostly long videos)", key="t_chart")
+        topics = [t.strip() for t in t_topics.split(",") if t.strip()]
+        st.caption(f"Costs about {100 * int(t_pages) * max(len(topics), 1):,} quota units. Run it again on "
+                   "another day to see 🆕 new / 📈 rising / 📉 cooling keywords.")
+        if st.button("Find trending keywords", type="primary"):
+            yt = yt_client()
+            if yt:
+                bar = st.progress(0.0)
+                try:
+                    ss.rs_trend = trending_keywords(
+                        yt, REGIONS[t_region], NAME_TO_CODE.get(t_lang) if t_lang != "Any" else None,
+                        days=t_days, duration=DURATIONS[t_fmt], queries=topics or None, pages=int(t_pages),
+                        include_chart=t_chart, min_channels=int(t_minch), progress=bar.progress)
+                    storage.history_save("trend_kw", f"Trending keywords {t_region}/{t_lang}/{t_fmt} "
+                                         f"{', '.join(topics) or 'all'}", ss.rs_trend)
+                except YouTubeError as e:
+                    st.error(str(e))
+        tr = ss.get("rs_trend")
+        if tr:
+            st.caption(f"{tr['videos_scanned']} videos scanned for: {', '.join(tr['queries'])}.")
+            if not tr["keywords"]:
+                st.info("No keyword was shared by enough channels — try more days, more pages or Min channels 2.")
+            else:
+                kind = st.radio("Show", ["All", "Hashtags", "Phrases & tags"], horizontal=True, key="t_kind")
+                rows = [r for r in tr["keywords"] if kind == "All"
+                        or (kind == "Hashtags") == (r["kind"] == "hashtag")]
+                st.dataframe(pd.DataFrame(rows)[["keyword", "trend", "score", "channels", "videos", "median_vph",
+                                                 "top_video", "top_video_url"]],
+                             width="stretch", hide_index=True,
+                             column_config={"top_video_url": st.column_config.LinkColumn("watch", display_text="▶"),
+                                            "score": st.column_config.ProgressColumn(
+                                                "score", min_value=0,
+                                                max_value=max(r["score"] for r in tr["keywords"]), format="%.1f")})
+                st.caption("**score** = sum over channels of log10(1 + views/hour), so many fast channels beat one "
+                           "huge video. Hashtags are shown without spaces; search YouTube for them to see examples.")
+                t_pick = st.multiselect("Pick keywords", [r["keyword"] for r in rows], key="t_pick")
+                p1, p2 = st.columns(2)
+                if p1.button("Send to 2 · Keywords (score them)", disabled=not t_pick):
+                    ss.kw_extra = ", ".join(k.lstrip("#") for k in t_pick)
+                    st.toast("Added — open the “2 · Keywords” tab and press Score.")
+                if p2.button("Send to 3 · Video ideas", disabled=not t_pick):
+                    ss.i_kw = "\n".join(k.lstrip("#") for k in t_pick)
+                    st.toast("Added — open the “3 · Video ideas” tab.")
 
     # ---------------------------------------------------------------- 1. niches
     with r_niche:

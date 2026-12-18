@@ -142,3 +142,42 @@ def test_stream_research_continues_and_lists_sources(monkeypatch):
     calls.clear()
     msgs[:] = [_block(stop_reason="end_turn", content=[_block(type="text", text="no web")])]
     assert ai.stream_research("sys", "p", web_search=False) == "no web" and "tools" not in calls[0]
+
+
+def test_trending_keywords(monkeypatch):
+    import time
+    from test_pipeline import VIDEOS
+    # Two channels share "#bhootkikahani" / "haunted village"; channel A alone uses "raat 3".
+    monkeypatch.setitem(VIDEOS["v1"]["snippet"], "description", "Watch till end #BhootKiKahani #shorts")
+    monkeypatch.setitem(VIDEOS["v3"]["snippet"], "description", "#bhootkikahani")
+    monkeypatch.setitem(VIDEOS["v1"]["snippet"], "tags", ["haunted village", "Chan UCaaaaaaaaaaaaaaaaaaaaaa"])
+    monkeypatch.setitem(VIDEOS["v4"]["snippet"], "tags", ["Haunted Village"])
+    terms = research.video_terms(VIDEOS["v1"])
+    assert "bhootkikahani" in terms and "shorts" not in terms
+    assert "real horror" in terms.values() or "real horror story" in terms.values()
+
+    res = research.trending_keywords(client(), "IN", None, days=30, duration=None)
+    kws = {r["keyword"]: r for r in res["keywords"]}
+    assert res["videos_scanned"] == 6 and res["queries"] == ["(everything popular)"]
+    assert "#bhootkikahani" in kws and kws["#bhootkikahani"]["channels"] == 2
+    assert "haunted village" in kws and kws["haunted village"]["videos"] == 2
+    assert all(r["channels"] >= 2 for r in res["keywords"])
+    assert not any("chan" in k for k in kws)  # channel names are not keywords
+    assert all(r["trend"] == "" for r in res["keywords"])  # first run: nothing to compare
+
+    # A run from >12 h ago without "haunted village" makes it new.
+    key = next(iter(storage_keys()))
+    runs = research.storage.kv_get(key)
+    runs[0]["ts"] -= 13 * 3600
+    runs[0]["scores"].pop("hauntedvillage")
+    research.storage.kv_put(key, runs)
+    res2 = research.trending_keywords(client(), "IN", None, days=30, duration=None)
+    kws2 = {r["keyword"]: r["trend"] for r in res2["keywords"]}
+    assert kws2["haunted village"] == "🆕 new" and kws2["#bhootkikahani"] == "➡️ steady"
+    assert len(research.storage.kv_get(key)) == 2
+
+
+def storage_keys():
+    import sqlite3
+    with sqlite3.connect(research.storage.DB_PATH) as c:
+        return [r[0] for r in c.execute("SELECT key FROM kv")]

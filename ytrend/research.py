@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import unicodedata
 from statistics import median
 from typing import Callable
 
@@ -281,3 +282,148 @@ def channel_keywords(keywords: list[str], limit: int = 500) -> str:
         parts.append(token)
         used += len(token) + 1
     return " ".join(parts)
+
+
+# ---------------------------------------------------------------- trending keywords
+_TK_SPLIT = re.compile(r"[\s|,.!?:;\"'()\[\]{}\-–—/\\@&+*…“”‘’<>=~^`]+")
+_TK_STOP = set("""the and for with you your this that from are was were have has how what why when who will can
+not but all out new its our get got just into more most than then them they video full part official live
+episode vs a an of in on to is it i my me be at by as or so we he she his her do did no yes up one two
+ki ka ke ko hai hain se me mein aur ye yeh wo woh ek kya kaise kyu kyun ne bhi par tak hi
+की का के को है हैं से में और यह ये वो वह एक क्या कैसे ने भी पर तक ही""".split())
+_GENERIC_TERMS = {"shorts", "short", "viral", "trending", "youtubeshorts", "ytshorts", "reels", "fyp", "foryou",
+                  "explore", "subscribe", "shortsfeed", "viralshorts", "trendingshorts", "shortvideo", "youtube",
+                  "viralvideo", "trendingvideo", "new", "2025", "2026", "2027", "like", "comment", "share", "follow",
+                  "foryoupage", "feed", "tiktok", "instagram", "funny", "status", "whatsappstatus"}
+
+
+def _norm(term: str) -> str:
+    return "".join(c for c in term.lower() if c.isalnum() or unicodedata.category(c)[0] == "M")
+
+
+def _tokens(text: str) -> list[str]:
+    out = []
+    for tok in _TK_SPLIT.split(text):
+        tok = "".join(c for c in tok if unicodedata.category(c)[0] in "LMN").lower()
+        if len(tok) >= 2 and any(c.isalpha() for c in tok):
+            out.append(tok)
+    return out
+
+
+def video_terms(video: dict) -> dict[str, str]:
+    """Candidate keywords of one raw API video: {normalized key: display form}."""
+    sn = video["snippet"]
+    terms: dict[str, str] = {}
+
+    def add(display: str):
+        key = _norm(display)
+        if len(key) < 3 or key in _GENERIC_TERMS or key.isdigit():
+            return
+        # Prefer a spaced form ("horror story") over a hashtag ("#horrorstory").
+        if key not in terms or (" " in display and " " not in terms[key]):
+            terms[key] = display
+
+    for h in re.findall(r"#([^\s#]{3,40})", sn["title"] + " " + sn.get("description", "")[:1500]):
+        add("#" + h.strip(".,!?").lower())
+    for t in sn.get("tags", [])[:30]:
+        t = t.strip().lower()
+        if 3 <= len(t) <= 40 and len(t.split()) <= 4:
+            add(t)
+    toks = _tokens(sn["title"])
+    for n in (2, 3):
+        for i in range(len(toks) - n + 1):
+            gram = toks[i:i + n]
+            if gram[0] in _TK_STOP or gram[-1] in _TK_STOP:
+                continue
+            add(" ".join(gram))
+    return terms
+
+
+def trending_keywords(yt: YouTubeClient, region: str | None, language: str | None = None, days: int = 3,
+                      duration: str | None = "short", queries: list[str] | None = None, pages: int = 1,
+                      include_chart: bool = False, min_channels: int = 2, top: int = 60,
+                      progress: Callable[[float], None] | None = None) -> dict:
+    """Keywords shared by the videos gaining views fastest right now, weighted by views/hour.
+
+    One search page (100 units) per query; with no queries it searches all recent
+    popular uploads in the region. Each keyword must appear on `min_channels`
+    different channels, so one channel spamming tags can't dominate.
+    """
+    cats = yt.categories(region or "US")
+    raw: dict[str, dict] = {}
+    queries = queries or [None]
+    for i, q in enumerate(queries):
+        for v in yt.search_videos(query=q, region=region, language=language, published_after=_since(days),
+                                  order="viewCount", limit=50 * pages, duration=duration):
+            raw.setdefault(v["id"], v)
+        if progress:
+            progress((i + 1) / (len(queries) + include_chart))
+    if include_chart:
+        for v in yt.trending(region or "US", limit=50):
+            if hours_since(v["snippet"]["publishedAt"]) <= days * 24:
+                raw.setdefault(v["id"], v)
+    channel_keys = {_norm(v["snippet"]["channelTitle"]) for v in raw.values()}
+
+    stats: dict[str, dict] = {}
+    for v in raw.values():
+        row = _video_row(v, cats)
+        for key, display in video_terms(v).items():
+            if key in channel_keys:
+                continue
+            s = stats.setdefault(key, {"display": {}, "channels": {}, "videos": []})
+            s["display"][display] = s["display"].get(display, 0) + 1
+            ch = row["channel_id"]
+            s["channels"][ch] = max(s["channels"].get(ch, 0), row["views_per_hour"])
+            s["videos"].append(row)
+
+    out = []
+    for key, s in stats.items():
+        if len(s["channels"]) < min_channels:
+            continue
+        display = max(s["display"], key=lambda d: (" " in d, s["display"][d], -len(d)))
+        best = max(s["videos"], key=lambda r: r["views_per_hour"])
+        out.append({
+            "keyword": display,
+            "kind": "hashtag" if display.startswith("#") else "phrase/tag",
+            "score": round(sum(math.log10(1 + vph) for vph in s["channels"].values()), 1),
+            "channels": len(s["channels"]),
+            "videos": len(s["videos"]),
+            "median_vph": round(median(r["views_per_hour"] for r in s["videos"])),
+            "top_video": best["title"],
+            "top_video_url": best["url"],
+        })
+    out.sort(key=lambda r: (-r["score"], -r["channels"]))
+    # Drop a phrase when a longer phrase with nearly the same reach already covers it.
+    kept: list[dict] = []
+    for r in out:
+        k = _norm(r["keyword"])
+        if any(k in _norm(o["keyword"]) and o["channels"] >= r["channels"] * 0.8 for o in kept):
+            continue
+        kept.append(r)
+    kept = kept[:top]
+    _mark_movement(kept, f"trendkw?{region}|{language}|{duration}|{','.join(q or '*' for q in queries)}")
+    return {"keywords": kept, "videos_scanned": len(raw), "queries": [q or "(everything popular)" for q in queries]}
+
+
+def _mark_movement(rows: list[dict], key: str, min_gap_h: float = 12) -> None:
+    """Compare with an earlier run of the same search: 🆕 new, 📈 rising, 📉 cooling."""
+    import time
+    runs = storage.kv_get(key) or []
+    now = time.time()
+    older = [r for r in runs if now - r["ts"] >= min_gap_h * 3600]
+    prev = older[-1]["scores"] if older else None
+    for r in rows:
+        k = _norm(r["keyword"])
+        if prev is None:
+            r["trend"] = ""
+        elif k not in prev:
+            r["trend"] = "🆕 new"
+        elif r["score"] >= prev[k] * 1.3:
+            r["trend"] = "📈 rising"
+        elif r["score"] <= prev[k] * 0.7:
+            r["trend"] = "📉 cooling"
+        else:
+            r["trend"] = "➡️ steady"
+    runs = [r for r in runs if now - r["ts"] >= 3600] + [
+        {"ts": now, "scores": {_norm(r["keyword"]): r["score"] for r in rows}}]
+    storage.kv_put(key, runs[-10:])

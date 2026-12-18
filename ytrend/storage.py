@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS history (
     title TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS watchlist (
     channel_id TEXT PRIMARY KEY, title TEXT NOT NULL, ts REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS kv (
+    key TEXT PRIMARY KEY, ts REAL NOT NULL, body TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_quota_day ON quota_log(day);
 CREATE INDEX IF NOT EXISTS idx_history_kind ON history(kind, ts);
 """
@@ -157,3 +159,14 @@ def watch_list() -> list[dict]:
     with _conn() as c:
         rows = c.execute("SELECT channel_id, title FROM watchlist ORDER BY ts").fetchall()
     return [{"channel_id": i, "title": t} for i, t in rows]
+
+
+def kv_get(key: str) -> Any | None:
+    with _conn() as c:
+        row = c.execute("SELECT body FROM kv WHERE key = ?", (key,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def kv_put(key: str, body: Any) -> None:
+    with _conn() as c:
+        c.execute("INSERT OR REPLACE INTO kv (key, ts, body) VALUES (?, ?, ?)", (key, time.time(), _dumps(body)))
